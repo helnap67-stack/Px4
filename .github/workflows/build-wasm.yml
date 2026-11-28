@@ -1,0 +1,39 @@
+name: Build PX 4 WASM
+on:
+  workflow_dispatch:
+  push:
+    paths: ["px4.cpp", ".github/workflows/build-wasm.yml"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Compile
+        run: |
+          emcc px4.cpp -O3 -DNDEBUG -std=c++17 -fno-exceptions -fno-rtti --no-entry -sSTANDALONE_WASM \
+            -sINITIAL_MEMORY=64MB -sALLOW_MEMORY_GROWTH=0 -sSTACK_SIZE=1MB \
+            -Wl,--allow-undefined -Wl,--export=px_init,--export=px_io,--export=px_search,--export=px_perft,--export=memory \
+            -o px4.wasm
+          base64 -w0 px4.wasm > px4.wasm.b64
+          ls -l px4.wasm px4.wasm.b64
+      - name: Self-test (perft 3 must be 8902)
+        run: |
+          cat > t.js << 'JS'
+          const fs=require('fs');const mod=new WebAssembly.Module(fs.readFileSync('px4.wasm'));const imp={};
+          WebAssembly.Module.imports(mod).forEach(d=>{const ns=imp[d.module]||(imp[d.module]={});
+            if(d.kind==='function') ns[d.name]=d.name==='px_now'?()=>performance.now():()=>0;});
+          const ex=new WebAssembly.Instance(mod,imp).exports; if(ex._initialize) ex._initialize(); ex.px_init();
+          const io=new Int32Array(ex.memory.buffer,ex.px_io(),8192),b=[4,2,3,5,6,3,2,4];
+          for(let i=0;i<8;i++){io[i]=8+b[i];io[8+i]=9;io[48+i]=1;io[56+i]=b[i];}
+          io[64]=0;io[65]=15;io[66]=-1;io[67]=0;io[68]=1;
+          const n=ex.px_perft(3); console.log('perft3',n); if(n!==8902) process.exit(1);
+          io[69]=2;io[70]=200;io[71]=64;ex.px_search(); console.log('move',io[0],io[1],'depth',io[4]); if(!io[6]) process.exit(1);
+          JS
+          node t.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: px4-wasm
+          path: |
+            px4.wasm
+            px4.wasm.b64
